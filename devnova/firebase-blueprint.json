@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated DevNova AI developer account, subscription plan, and build credit balance.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication user UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified user email address."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the developer."
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Profile avatar URL or empty string."
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["FREE", "PRO"],
+          "description": "Current subscription tier."
+        },
+        "apkBuildsRemaining": {
+          "type": "integer",
+          "description": "Remaining free APK/AAB build credits for FREE plan users."
+        },
+        "proPlanTier": {
+          "type": "string",
+          "enum": ["none", "monthly", "yearly"],
+          "description": "Active Razorpay billing cycle."
+        },
+        "proPaymentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Firestore payment document ID linking the active PRO subscription."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of account creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile or plan update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "name",
+        "photoUrl",
+        "plan",
+        "apkBuildsRemaining",
+        "proPlanTier",
+        "proPaymentId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Captured Razorpay checkout transaction unlocking PRO tier.",
+      "type": "object",
+      "properties": {
+        "paymentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["PRO"]
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["monthly", "yearly"]
+        },
+        "amountInr": {
+          "type": "integer"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR"]
+        },
+        "razorpayPaymentId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 80,
+          "pattern": "^pay_[A-Za-z0-9]+$"
+        },
+        "razorpayOrderId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["captured"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "paymentId",
+        "uid",
+        "userEmail",
+        "userName",
+        "plan",
+        "tier",
+        "amountInr",
+        "currency",
+        "razorpayPaymentId",
+        "razorpayOrderId",
+        "status",
+        "createdAt"
+      ]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Optional explicit owner/admin role grant document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Developer profile, plan tier, and free APK build credit balance."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Immutable Razorpay payment ledger for PRO upgrades."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Owner/admin privilege grant records."
+    }
+  }
+}

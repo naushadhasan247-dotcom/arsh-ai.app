@@ -1,0 +1,269 @@
+name: DevNova Android APK Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: Build variant
+        required: true
+        default: release
+        type: choice
+        options: [debug, release]
+      signed_keystore:
+        description: Sign release APK with GitHub Actions secrets
+        required: true
+        default: true
+        type: boolean
+      auto_version_increment:
+        description: Auto-increment versionCode when a supported Gradle file is found
+        required: true
+        default: true
+        type: boolean
+      run_tests:
+        description: Run available tests before building
+        required: true
+        default: true
+        type: boolean
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build-android:
+    name: Assemble, validate & publish APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Detect Android project layout
+        id: layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f pubspec.yaml ]]; then
+            echo "kind=flutter" >> "$GITHUB_OUTPUT"
+            echo "project_dir=." >> "$GITHUB_OUTPUT"
+            echo "gradle_dir=android" >> "$GITHUB_OUTPUT"
+          elif [[ -f android/gradlew ]]; then
+            echo "kind=gradle" >> "$GITHUB_OUTPUT"
+            echo "project_dir=android" >> "$GITHUB_OUTPUT"
+            echo "gradle_dir=android" >> "$GITHUB_OUTPUT"
+          elif [[ -f gradlew ]]; then
+            echo "kind=gradle" >> "$GITHUB_OUTPUT"
+            echo "project_dir=." >> "$GITHUB_OUTPUT"
+            echo "gradle_dir=." >> "$GITHUB_OUTPUT"
+          elif [[ -f app/gradlew ]]; then
+            echo "kind=gradle" >> "$GITHUB_OUTPUT"
+            echo "project_dir=app" >> "$GITHUB_OUTPUT"
+            echo "gradle_dir=app" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::No Flutter pubspec.yaml or Gradle wrapper found. Import a complete Android/Flutter project."
+            exit 1
+          fi
+
+      - name: Setup Flutter
+        if: steps.layout.outputs.kind == 'flutter'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Grant Gradle Wrapper Execute Permission
+        shell: bash
+        run: |
+          set -euo pipefail
+          GRADLE_DIR="${{ steps.layout.outputs.gradle_dir }}"
+          if [[ -f "$GRADLE_DIR/gradlew" ]]; then chmod +x "$GRADLE_DIR/gradlew"; fi
+
+      - name: Prepare Firebase and app configuration files
+        env:
+          FIREBASE_GOOGLE_SERVICES_JSON: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          FIREBASE_OPTIONS_DART: ${{ secrets.FIREBASE_OPTIONS_DART }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${FIREBASE_GOOGLE_SERVICES_JSON:-}" ]]; then
+            if [[ -f pubspec.yaml ]]; then TARGET="android/app/google-services.json"
+            elif [[ -d android/app ]]; then TARGET="android/app/google-services.json"
+            elif [[ -d app ]]; then TARGET="app/google-services.json"
+            else TARGET=""; fi
+            if [[ -n "$TARGET" ]]; then mkdir -p "$(dirname "$TARGET")"; printf '%s' "$FIREBASE_GOOGLE_SERVICES_JSON" > "$TARGET"; fi
+          elif [[ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]]; then
+            if [[ -f pubspec.yaml ]]; then TARGET="android/app/google-services.json"
+            elif [[ -d android/app ]]; then TARGET="android/app/google-services.json"
+            elif [[ -d app ]]; then TARGET="app/google-services.json"
+            else TARGET=""; fi
+            if [[ -n "$TARGET" ]]; then mkdir -p "$(dirname "$TARGET")"; printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > "$TARGET"; fi
+          fi
+          if [[ -n "${FIREBASE_OPTIONS_DART:-}" && -f pubspec.yaml ]]; then
+            mkdir -p lib/firebase
+            printf '%s' "$FIREBASE_OPTIONS_DART" > lib/firebase/firebase_options.dart
+          fi
+
+      - name: Auto-Increment Version Code
+        if: ${{ inputs.auto_version_increment == true || github.event_name == 'push' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          GRADLE_FILE=""
+          for candidate in android/app/build.gradle.kts android/app/build.gradle app/build.gradle.kts app/build.gradle; do
+            if [[ -f "$candidate" ]]; then GRADLE_FILE="$candidate"; break; fi
+          done
+          if [[ -n "$GRADLE_FILE" ]]; then
+            CURRENT_CODE=$(grep -E 'versionCode[[:space:]]*=?[[:space:]]*[0-9]+' "$GRADLE_FILE" | head -n1 | grep -oE '[0-9]+' | tail -n1 || true)
+            if [[ -n "$CURRENT_CODE" ]]; then
+              NEXT_CODE=$((CURRENT_CODE + 1))
+              sed -i -E "0,/versionCode[[:space:]]*=?[[:space:]]*[0-9]+/s//versionCode $NEXT_CODE/" "$GRADLE_FILE"
+              echo "Incremented versionCode to $NEXT_CODE in $GRADLE_FILE"
+            fi
+          fi
+
+      - name: Decode Signing Keystore
+        if: ${{ inputs.signed_keystore == true }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_BASE64:-}" ]]; then
+            echo "No KEYSTORE_BASE64 repository secret configured; continuing without a release keystore."
+            exit 0
+          fi
+          if [[ -f pubspec.yaml ]]; then TARGET="android/app/release-keystore.jks"
+          elif [[ -d android/app ]]; then TARGET="android/app/release-keystore.jks"
+          elif [[ -d app ]]; then TARGET="app/release-keystore.jks"
+          else exit 0; fi
+          mkdir -p "$(dirname "$TARGET")"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$TARGET"
+          echo "DEVNOVA_KEYSTORE_PATH=$TARGET" >> "$GITHUB_ENV"
+
+      - name: Run Unit Tests
+        if: ${{ inputs.run_tests != false }}
+        env:
+          AGORA_APP_ID: ${{ secrets.AGORA_APP_ID }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f pubspec.yaml ]]; then
+            flutter pub get
+            flutter test
+          else
+            GRADLE_DIR="${{ steps.layout.outputs.gradle_dir }}"
+            if [[ -f "$GRADLE_DIR/gradlew" ]]; then
+              (cd "$GRADLE_DIR" && ./gradlew testDebugUnitTest --no-daemon --stacktrace)
+            fi
+          fi
+
+      - name: Build Android APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          AGORA_APP_ID: ${{ secrets.AGORA_APP_ID }}
+          AGORA_APP_CERTIFICATE: ${{ secrets.AGORA_APP_CERTIFICATE }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          ADMOB_BANNER_ID: ${{ secrets.ADMOB_BANNER_ID }}
+          ADMOB_INTERSTITIAL_ID: ${{ secrets.ADMOB_INTERSTITIAL_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_TYPE="${{ inputs.build_type || 'release' }}"
+          if [[ -f pubspec.yaml ]]; then
+            flutter pub get
+            if [[ "$BUILD_TYPE" == "debug" ]]; then
+              flutter build apk --debug --dart-define=AGORA_APP_ID="${AGORA_APP_ID:-}" --dart-define=CLOUDINARY_CLOUD_NAME="${CLOUDINARY_CLOUD_NAME:-}" --dart-define=FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-}"
+            else
+              flutter build apk --release --dart-define=AGORA_APP_ID="${AGORA_APP_ID:-}" --dart-define=CLOUDINARY_CLOUD_NAME="${CLOUDINARY_CLOUD_NAME:-}" --dart-define=FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-}"
+            fi
+          else
+            GRADLE_DIR="${{ steps.layout.outputs.gradle_dir }}"
+            TASK="assembleRelease"
+            if [[ "$BUILD_TYPE" == "debug" ]]; then TASK="assembleDebug"; fi
+            (cd "$GRADLE_DIR" && ./gradlew "$TASK" --no-daemon --stacktrace \
+              -PDEVNOVA_AGORA_APP_ID="${AGORA_APP_ID:-}" \
+              -PDEVNOVA_CLOUDINARY_CLOUD_NAME="${CLOUDINARY_CLOUD_NAME:-}" \
+              -PDEVNOVA_FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID:-}" \
+              -PDEVNOVA_ADMOB_APP_ID="${ADMOB_APP_ID:-}" \
+              -PDEVNOVA_ADMOB_BANNER_ID="${ADMOB_BANNER_ID:-}")
+          fi
+
+      - name: Locate Built APK
+        id: find_apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH=$(find . -type f -path '*/build/outputs/apk/*' -name '*.apk' -not -path '*/intermediates/*' | head -n 1 || true)
+          if [[ -z "$APK_PATH" ]]; then
+            echo "::error::Build completed without producing an APK."
+            exit 1
+          fi
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$(basename "$APK_PATH")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: devnova-android-apk
+          path: ${{ steps.find_apk.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release with APK
+        if: ${{ success() }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: devnova-build-${{ github.run_number }}
+          name: DevNova Build #${{ github.run_number }}
+          body: |
+            Automated DevNova Android build.
+            - Build Type: ${{ inputs.build_type || 'release' }}
+            - Commit: ${{ github.sha }}
+          files: ${{ steps.find_apk.outputs.apk_path }}
+          prerelease: true
+
+      - name: Cleanup Sensitive Build Files
+        if: always()
+        shell: bash
+        run: |
+          rm -f android/app/release-keystore.jks app/release-keystore.jks
+          rm -f android/app/google-services.json app/google-services.json
+
+      - name: Send Telegram Build Alert
+        if: ${{ always() }}
+        env:
+          TELEGRAM_WEBHOOK_URL: ${{ secrets.TELEGRAM_WEBHOOK_URL }}
+        shell: bash
+        run: |
+          if [[ -z "${TELEGRAM_WEBHOOK_URL:-}" ]]; then
+            echo "Telegram alert not configured; skipping."
+            exit 0
+          fi
+          STATUS="${{ job.status }}"
+          MSG="DevNova Build #${{ github.run_number }} for ${{ github.repository }}: $STATUS"
+          curl -fsS -X POST "$TELEGRAM_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            --data-urlencode "text=$MSG" || true

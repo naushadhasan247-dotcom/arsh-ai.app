@@ -1,0 +1,6 @@
+{
+  "name": "DevNova AI",
+  "description": "All-in-one Cloud IDE, GitHub-Powered Android APK Builder, Autonomous AI Coding Agent, and Backend Integration Platform.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

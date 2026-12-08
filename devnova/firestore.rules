@@ -1,0 +1,257 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'noushadalam5507@gmail.com'
+      );
+    }
+
+    function isValidUserDoc(data) {
+      return data.keys().hasAll([
+        'uid',
+        'email',
+        'name',
+        'photoUrl',
+        'plan',
+        'apkBuildsRemaining',
+        'proPlanTier',
+        'proPaymentId',
+        'createdAt',
+        'updatedAt'
+      ]) && data.keys().hasOnly([
+        'uid',
+        'email',
+        'name',
+        'photoUrl',
+        'plan',
+        'apkBuildsRemaining',
+        'proPlanTier',
+        'proPaymentId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.photoUrl is string && data.photoUrl.size() <= 1000 &&
+      data.plan in ['FREE', 'PRO'] &&
+      data.apkBuildsRemaining is int && data.apkBuildsRemaining >= 0 && data.apkBuildsRemaining <= 1000 &&
+      data.proPlanTier in ['none', 'monthly', 'yearly'] &&
+      data.proPaymentId is string && data.proPaymentId.size() <= 128 && data.proPaymentId.matches('^[a-zA-Z0-9_\\-]*$') &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentDoc(data) {
+      return data.keys().hasAll([
+        'paymentId',
+        'uid',
+        'userEmail',
+        'userName',
+        'plan',
+        'tier',
+        'amountInr',
+        'currency',
+        'razorpayPaymentId',
+        'razorpayOrderId',
+        'status',
+        'createdAt'
+      ]) && data.keys().hasOnly([
+        'paymentId',
+        'uid',
+        'userEmail',
+        'userName',
+        'plan',
+        'tier',
+        'amountInr',
+        'currency',
+        'razorpayPaymentId',
+        'razorpayOrderId',
+        'status',
+        'createdAt'
+      ]) &&
+      isValidId(data.paymentId) &&
+      isValidId(data.uid) &&
+      data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 254 &&
+      data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+      data.plan == 'PRO' &&
+      data.tier in ['monthly', 'yearly'] &&
+      data.amountInr is int && ((data.tier == 'monthly' && data.amountInr == 299) || (data.tier == 'yearly' && data.amountInr == 999)) &&
+      data.currency == 'INR' &&
+      data.razorpayPaymentId is string && data.razorpayPaymentId.size() >= 6 && data.razorpayPaymentId.size() <= 80 && data.razorpayPaymentId.matches('^pay_[A-Za-z0-9]+$') &&
+      data.razorpayOrderId is string && data.razorpayOrderId.size() <= 80 &&
+      data.status == 'captured' &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.grantedAt is timestamp;
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isValidUserDoc(incoming()) &&
+        isOwner(uid) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (incoming().plan == 'FREE' && incoming().apkBuildsRemaining == 2 && incoming().proPlanTier == 'none' && incoming().proPaymentId == '')
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isValidUserDoc(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            (isOwner(uid) && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'photoUrl', 'updatedAt']) ||
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['apkBuildsRemaining', 'updatedAt']) &&
+                existing().plan == 'FREE' &&
+                existing().apkBuildsRemaining > 0 &&
+                incoming().apkBuildsRemaining == existing().apkBuildsRemaining - 1
+              ) ||
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'proPlanTier', 'proPaymentId', 'updatedAt']) &&
+                existing().plan == 'FREE' &&
+                incoming().plan == 'PRO' &&
+                incoming().proPlanTier in ['monthly', 'yearly'] &&
+                isValidId(incoming().proPaymentId) &&
+                ((existsAfter(/databases/$(database)/documents/payments/$(incoming().proPaymentId)) &&
+                getAfter(/databases/$(database)/documents/payments/$(incoming().proPaymentId)).data.uid == request.auth.uid) ||
+                (existsAfter(/databases/$(database)/documents/promo_redemptions/$(incoming().proPaymentId + '_' + request.auth.uid)) &&
+                getAfter(/databases/$(database)/documents/promo_redemptions/$(incoming().proPaymentId + '_' + request.auth.uid)).data.uid == request.auth.uid))
+              )
+            )) ||
+            (!isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['apkBuildsRemaining', 'updatedAt']) &&
+              incoming().apkBuildsRemaining == existing().apkBuildsRemaining + 2 &&
+              existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+              getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == uid)
+          )
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(paymentId) &&
+        isValidPaymentDoc(incoming()) &&
+        incoming().paymentId == paymentId &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.plan == 'PRO';
+      allow update: if isValidId(paymentId) &&
+        isValidPaymentDoc(incoming()) &&
+        isAdmin() &&
+        existing().status != 'captured';
+      allow delete: if false;
+    }
+
+    match /settings/{settingId} {
+      allow get: if settingId == 'payment' && isSignedIn();
+      allow list: if false;
+      allow create, update: if settingId == 'payment' && isAdmin() &&
+        incoming().keys().hasOnly(['upiId', 'payeeName', 'updatedAt']) &&
+        incoming().upiId is string && incoming().upiId.size() <= 120 &&
+        incoming().payeeName is string && incoming().payeeName.size() <= 120;
+      allow delete: if isAdmin();
+    }
+
+    match /upi_payments/{paymentId} {
+      allow create: if isVerifiedUser() && incoming().keys().hasOnly(['uid','userEmail','userName','plan','tier','amountInr','utr','status','createdAt']) &&
+        incoming().uid == request.auth.uid && incoming().userEmail == request.auth.token.email && incoming().plan == 'PRO' &&
+        incoming().tier in ['monthly','yearly'] && incoming().amountInr == (incoming().tier == 'yearly' ? 999 : 299) &&
+        incoming().utr is string && incoming().utr.matches('^[0-9]{12}$') && incoming().status == 'pending' && incoming().createdAt == request.time;
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow update: if isAdmin() && existing().status == 'pending' && incoming().diff(existing()).affectedKeys().hasOnly(['status','reviewedAt']) && incoming().status in ['approved','rejected'];
+      allow delete: if false;
+    }
+
+    match /referrals/{referredUid} {
+      allow get: if isAdmin() || (isSignedIn() && (request.auth.uid == referredUid || resource.data.referrerUid == request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && referredUid == request.auth.uid && incoming().referredUid == request.auth.uid && incoming().referrerUid is string && incoming().referrerUid != request.auth.uid && incoming().createdAt == request.time && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) && exists(/databases/$(database)/documents/users/$(incoming().referrerUid));
+      allow update, delete: if false;
+    }
+
+    match /promo_codes/{code} {
+      allow get: if isVerifiedUser();
+      allow list: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isVerifiedUser() && incoming().diff(existing()).affectedKeys().hasOnly(['remainingUses']) && existing().active == true && incoming().active == true &&
+        incoming().remainingUses is int && incoming().remainingUses == existing().remainingUses - 1 &&
+        existsAfter(/databases/$(database)/documents/promo_redemptions/$(code + '_' + request.auth.uid)));
+    }
+    match /promo_redemptions/{redemptionId} {
+      allow get: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && redemptionId == incoming().code + '_' + request.auth.uid && incoming().uid == request.auth.uid && incoming().code is string && incoming().createdAt == request.time && exists(/databases/$(database)/documents/promo_codes/$(incoming().code)) && get(/databases/$(database)/documents/promo_codes/$(incoming().code)).data.active == true && get(/databases/$(database)/documents/promo_codes/$(incoming().code)).data.remainingUses > 0;
+      allow update, delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isAdmin() &&
+        isValidAdminGrant(incoming()) &&
+        incoming().uid == uid &&
+        incoming().grantedAt == request.time;
+      allow update: if isValidId(uid) &&
+        isAdmin() &&
+        isValidAdminGrant(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().grantedAt == existing().grantedAt;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+  }
+}
